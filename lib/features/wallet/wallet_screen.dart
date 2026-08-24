@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../models/transaction.dart';
+import '../settings/app_drawer.dart';
 
 class WalletScreen extends ConsumerStatefulWidget {
   const WalletScreen({super.key});
@@ -22,6 +23,7 @@ class _WalletScreenState extends ConsumerState<WalletScreen> {
     final isDark = Theme.of(context).brightness == Brightness.dark;
 
     return Scaffold(
+      drawer: const AppDrawer(),
       body: CustomScrollView(
         slivers: [
           SliverAppBar(
@@ -330,9 +332,6 @@ class _TransactionSheetState extends ConsumerState<_TransactionSheet> {
   final _formKey = GlobalKey<FormState>();
   bool _loading = false;
 
-  final _categories = ['Food', 'Transport', 'Shopping', 'Health', 'Education',
-      'Entertainment', 'Salary', 'Freelance', 'Investment', 'Bills', 'Other'];
-
   @override
   Widget build(BuildContext context) {
     final color = widget.isDeposit ? AppTheme.primaryGreen : AppTheme.accentCoral;
@@ -386,15 +385,20 @@ class _TransactionSheetState extends ConsumerState<_TransactionSheet> {
                 validator: (v) => (v?.isEmpty ?? true) ? 'Required' : null,
               ),
               const SizedBox(height: 8),
-              Wrap(
-                spacing: 8,
-                runSpacing: 4,
-                children: _categories.map((c) => ActionChip(
-                  label: Text(c, style: const TextStyle(fontSize: 12)),
-                  onPressed: () => _categoryCtrl.text = c,
-                  backgroundColor: color.withOpacity(0.1),
-                  side: BorderSide(color: color.withOpacity(0.3)),
-                )).toList(),
+              Consumer(
+                builder: (context, ref, _) {
+                  final categories = ref.watch(frequentCategoriesProvider);
+                  return Wrap(
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: categories.map((c) => ActionChip(
+                      label: Text(c, style: const TextStyle(fontSize: 12)),
+                      onPressed: () => _categoryCtrl.text = c,
+                      backgroundColor: color.withOpacity(0.1),
+                      side: BorderSide(color: color.withOpacity(0.3)),
+                    )).toList(),
+                  );
+                },
               ),
               const SizedBox(height: 12),
               TextFormField(

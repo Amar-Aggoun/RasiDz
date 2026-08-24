@@ -5,6 +5,7 @@ import 'package:flutter_animate/flutter_animate.dart';
 import 'package:intl/intl.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
+import '../settings/app_drawer.dart';
 
 class AnalyticsScreen extends ConsumerStatefulWidget {
   const AnalyticsScreen({super.key});
@@ -21,11 +22,13 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
   @override
   Widget build(BuildContext context) {
     final data = ref.watch(analyticsProvider);
+    final filter = ref.watch(analyticsDateFilterProvider);
     final categories = _showIncome ? data.incomeByCategory : data.expensesByCategory;
     final total = _showIncome ? data.totalIncome : data.totalExpenses;
     final entries = categories.entries.toList();
 
     return Scaffold(
+      drawer: const AppDrawer(),
       appBar: AppBar(
         title: const Text('Analytics'),
         leading: Builder(
@@ -35,6 +38,45 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           ),
         ),
         actions: [
+          IconButton(
+            icon: const Icon(Icons.calendar_today, size: 20),
+            onPressed: () async {
+              final currentFilter = ref.read(analyticsDateFilterProvider);
+              final initialRange = currentFilter ?? DateTimeRange(
+                start: DateTime(DateTime.now().year, DateTime.now().month, 1),
+                end: DateTime.now(),
+              );
+              final newRange = await showDateRangePicker(
+                context: context,
+                firstDate: DateTime(2020),
+                lastDate: DateTime.now().add(const Duration(days: 365)),
+                initialDateRange: initialRange,
+                builder: (ctx, child) {
+                  return Theme(
+                    data: Theme.of(ctx).copyWith(
+                      colorScheme: Theme.of(ctx).colorScheme.copyWith(
+                        primary: AppTheme.primaryGreen,
+                        onPrimary: Colors.black,
+                      ),
+                    ),
+                    child: child!,
+                  );
+                },
+              );
+              if (newRange != null) {
+                ref.read(analyticsDateFilterProvider.notifier).state = newRange;
+                setState(() => _selectedIndex = null);
+              }
+            },
+          ),
+          if (filter != null)
+            IconButton(
+              icon: const Icon(Icons.clear, size: 20),
+              onPressed: () {
+                ref.read(analyticsDateFilterProvider.notifier).state = null;
+                setState(() => _selectedIndex = null);
+              },
+            ),
           Padding(
             padding: const EdgeInsets.only(right: 12),
             child: SegmentedButton<bool>(
@@ -57,21 +99,110 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
           ),
         ],
       ),
-      body: entries.isEmpty
-          ? Center(
-              child: Column(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.pie_chart_outline, size: 64, color: Colors.white24),
-                  const SizedBox(height: 16),
-                  Text('No data this month',
-                      style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: Colors.white38)),
-                ],
+      body: Column(
+        children: [
+          if (filter != null)
+            Padding(
+              padding: const EdgeInsets.all(8.0),
+              child: Text(
+                'Showing: ${DateFormat('MMM d').format(filter.start)} - ${DateFormat('MMM d, yyyy').format(filter.end)}',
+                style: const TextStyle(color: AppTheme.primaryGreen, fontWeight: FontWeight.bold),
               ),
-            )
-          : ListView(
-              padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
+            ),
+          Expanded(
+            child: entries.isEmpty
+                ? Center(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(Icons.pie_chart_outline, size: 64, color: Colors.white24),
+                        const SizedBox(height: 16),
+                        Text('No data found for this period',
+                            style: Theme.of(context).textTheme.bodyLarge?.copyWith(color: Colors.white38)),
+                      ],
+                    ),
+                  )
+                : ListView(
+                    padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
               children: [
+                if (data.monthlyTrends.isNotEmpty) ...[
+                  Text('6-Month Trend', style: Theme.of(context).textTheme.titleMedium),
+                  const SizedBox(height: 16),
+                  SizedBox(
+                    height: 180,
+                    child: BarChart(
+                      BarChartData(
+                        alignment: BarChartAlignment.spaceAround,
+                        maxY: data.monthlyTrends.fold(0.0, (m, t) {
+                          final val = _showIncome ? t.income : t.expense;
+                          return val > m ? val : m;
+                        }) * 1.2,
+                        barTouchData: BarTouchData(
+                          touchTooltipData: BarTouchTooltipData(
+                            getTooltipColor: (_) => Theme.of(context).cardColor,
+                            getTooltipItem: (group, groupIndex, rod, rodIndex) {
+                              return BarTooltipItem(
+                                '${DateFormat('MMM').format(data.monthlyTrends[groupIndex].monthDate)}\n',
+                                const TextStyle(fontWeight: FontWeight.bold, fontSize: 12),
+                                children: [
+                                  TextSpan(
+                                    text: _fmt.format(rod.toY),
+                                    style: TextStyle(
+                                      color: _showIncome ? AppTheme.primaryGreen : AppTheme.accentCoral,
+                                      fontSize: 14,
+                                    ),
+                                  ),
+                                ],
+                              );
+                            },
+                          ),
+                        ),
+                        titlesData: FlTitlesData(
+                          show: true,
+                          bottomTitles: AxisTitles(
+                            sideTitles: SideTitles(
+                              showTitles: true,
+                              getTitlesWidget: (value, meta) {
+                                if (value.toInt() < 0 || value.toInt() >= data.monthlyTrends.length) {
+                                  return const SizedBox.shrink();
+                                }
+                                return Padding(
+                                  padding: const EdgeInsets.only(top: 8.0),
+                                  child: Text(
+                                    DateFormat('MMM').format(data.monthlyTrends[value.toInt()].monthDate),
+                                    style: const TextStyle(fontSize: 10, color: Colors.white54),
+                                  ),
+                                );
+                              },
+                            ),
+                          ),
+                          leftTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                          rightTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                          topTitles: const AxisTitles(sideTitles: SideTitles(showTitles: false)),
+                        ),
+                        gridData: const FlGridData(show: false),
+                        borderData: FlBorderData(show: false),
+                        barGroups: data.monthlyTrends.asMap().entries.map((e) {
+                          final idx = e.key;
+                          final trend = e.value;
+                          final val = _showIncome ? trend.income : trend.expense;
+                          return BarChartGroupData(
+                            x: idx,
+                            barRods: [
+                              BarChartRodData(
+                                toY: val,
+                                color: _showIncome ? AppTheme.primaryGreen : AppTheme.accentCoral,
+                                width: 16,
+                                borderRadius: BorderRadius.circular(4),
+                              ),
+                            ],
+                          );
+                        }).toList(),
+                      ),
+                    ),
+                  ).animate().fadeIn().slideY(begin: 0.1),
+                  const SizedBox(height: 24),
+                ],
                 // Ring Chart
                 SizedBox(
                   height: 280,
@@ -172,6 +303,9 @@ class _AnalyticsScreenState extends ConsumerState<AnalyticsScreen> {
                 }),
               ],
             ),
+          ),
+        ],
+      ),
     );
   }
 }

@@ -1,3 +1,5 @@
+import 'dart:io';
+import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -9,6 +11,39 @@ import 'hive_service.dart';
 import 'package:uuid/uuid.dart';
 
 const _uuid = Uuid();
+
+final backupFolderPathProvider = StateNotifierProvider<BackupFolderNotifier, String?>((ref) {
+  return BackupFolderNotifier();
+});
+
+class BackupFolderNotifier extends StateNotifier<String?> {
+  BackupFolderNotifier() : super(null) {
+    _load();
+  }
+
+  void _load() {
+    state = HiveService.settings.get('backupFolderPath') as String?;
+  }
+
+  Future<void> setFolder(String path) async {
+    await HiveService.settings.put('backupFolderPath', path);
+    state = path;
+    _autoBackup(); 
+  }
+}
+
+Future<void> _autoBackup() async {
+  final path = HiveService.settings.get('backupFolderPath') as String?;
+  if (path == null || path.isEmpty) return;
+
+  try {
+    final data = HiveService.exportAll();
+    final file = File('$path/RasiDz_Backup.json');
+    await file.writeAsString(jsonEncode(data));
+  } catch (e) {
+    debugPrint('Auto backup failed: $e');
+  }
+}
 
 // =================== WALLET PROVIDERS ===================
 
@@ -86,6 +121,7 @@ class WalletNotifier extends StateNotifier<WalletState> {
     );
     await HiveService.transactions.put(t.id, t);
     _load();
+    _autoBackup();
   }
 
   Future<void> withdraw(double amount, String category, {String? note}) async {
@@ -102,6 +138,7 @@ class WalletNotifier extends StateNotifier<WalletState> {
     );
     await HiveService.transactions.put(t.id, t);
     _load();
+    _autoBackup();
   }
 }
 
@@ -140,6 +177,7 @@ class ProjectsNotifier extends StateNotifier<List<Project>> {
     await HiveService.projects.put(project.id, project);
     _load();
     _ref.read(walletProvider.notifier).refresh();
+    _autoBackup();
   }
 
   Future<void> addFunds(String projectId, double amount) async {
@@ -166,6 +204,7 @@ class ProjectsNotifier extends StateNotifier<List<Project>> {
 
     _load();
     _ref.read(walletProvider.notifier).refresh();
+    _autoBackup();
   }
 
   Future<void> removeFunds(String projectId, double amount) async {
@@ -188,6 +227,7 @@ class ProjectsNotifier extends StateNotifier<List<Project>> {
 
     _load();
     _ref.read(walletProvider.notifier).refresh();
+    _autoBackup();
   }
 
   Future<void> abandonProject(String projectId) async {
@@ -212,6 +252,7 @@ class ProjectsNotifier extends StateNotifier<List<Project>> {
 
     _load();
     _ref.read(walletProvider.notifier).refresh();
+    _autoBackup();
   }
 }
 
@@ -232,6 +273,8 @@ class DebtsNotifier extends StateNotifier<List<Debt>> {
     state = debts;
   }
 
+  void refresh() => _load();
+
   Future<void> addDebt({
     required String personName,
     required double amount,
@@ -250,6 +293,7 @@ class DebtsNotifier extends StateNotifier<List<Debt>> {
     );
     await HiveService.debts.put(debt.id, debt);
     _load();
+    _autoBackup();
   }
 
   Future<void> settleDebt(String debtId) async {
@@ -258,25 +302,38 @@ class DebtsNotifier extends StateNotifier<List<Debt>> {
     debt.isSettled = true;
     await debt.save();
     _load();
+    _autoBackup();
   }
 
   Future<void> deleteDebt(String debtId) async {
     await HiveService.debts.delete(debtId);
     _load();
+    _autoBackup();
   }
 }
 
 // =================== ANALYTICS PROVIDERS ===================
 
+final analyticsDateFilterProvider = StateProvider<DateTimeRange?>((ref) => null);
+
 final analyticsProvider = Provider<AnalyticsData>((ref) {
   ref.watch(walletProvider);
-  return _computeAnalytics();
+  final filter = ref.watch(analyticsDateFilterProvider);
+  return _computeAnalytics(filter);
 });
+
+class MonthlySummary {
+  final DateTime monthDate;
+  final double expense;
+  final double income;
+  const MonthlySummary(this.monthDate, this.expense, this.income);
+}
 
 class AnalyticsData {
   final Map<String, double> expensesByCategory;
   final Map<String, double> incomeByCategory;
   final List<AnalyticsCategoryRecord> history;
+  final List<MonthlySummary> monthlyTrends;
   final double totalExpenses;
   final double totalIncome;
 
@@ -284,19 +341,67 @@ class AnalyticsData {
     required this.expensesByCategory,
     required this.incomeByCategory,
     required this.history,
+    required this.monthlyTrends,
     required this.totalExpenses,
     required this.totalIncome,
   });
 }
 
-AnalyticsData _computeAnalytics() {
+AnalyticsData _computeAnalytics(DateTimeRange? filter) {
   final now = DateTime.now();
-  final transactions = HiveService.transactions.values
-      .where((t) => t.date.month == now.month && t.date.year == now.year)
-      .toList();
+  final transactions = HiveService.transactions.values.where((t) {
+    if (filter != null) {
+      // Use exactly the date range selected, inclusive of start and end day
+      final dateOnly = DateTime(t.date.year, t.date.month, t.date.day);
+      final start = DateTime(filter.start.year, filter.start.month, filter.start.day);
+      final end = DateTime(filter.end.year, filter.end.month, filter.end.day);
+      return dateOnly.isAfter(start.subtract(const Duration(days: 1))) && 
+             dateOnly.isBefore(end.add(const Duration(days: 1)));
+    } else {
+      // Default to current month
+      return t.date.month == now.month && t.date.year == now.year;
+    }
+  }).toList();
 
   final expenses = <String, double>{};
   final income = <String, double>{};
+
+  // For monthly trends (last 6 months)
+  final Map<String, MonthlySummary> trendsMap = {};
+  
+  // Aggregate current month transactions for the trend chart
+  double currentMonthExpense = 0;
+  double currentMonthIncome = 0;
+  for (final t in HiveService.transactions.values) {
+    if (t.date.month == now.month && t.date.year == now.year) {
+      if (t.type == TransactionType.withdrawal) {
+        currentMonthExpense += t.amount;
+      } else if (t.type == TransactionType.deposit) {
+        currentMonthIncome += t.amount;
+      }
+    }
+  }
+  final currentKey = '${now.year}-${now.month.toString().padLeft(2, '0')}';
+  trendsMap[currentKey] = MonthlySummary(DateTime(now.year, now.month), currentMonthExpense, currentMonthIncome);
+
+  // Aggregate history for the trend chart
+  for (final h in HiveService.analytics.values) {
+    final key = '${h.year}-${h.month.toString().padLeft(2, '0')}';
+    final existing = trendsMap[key] ?? MonthlySummary(DateTime(h.year, h.month), 0, 0);
+    trendsMap[key] = MonthlySummary(
+      existing.monthDate,
+      existing.expense + (!h.isIncome ? h.totalAmount : 0),
+      existing.income + (h.isIncome ? h.totalAmount : 0),
+    );
+  }
+
+  // Sort trends and take last 6 months
+  final sortedTrends = trendsMap.values.toList()
+    ..sort((a, b) => a.monthDate.compareTo(b.monthDate));
+  
+  final recentTrends = sortedTrends.length > 6 
+      ? sortedTrends.sublist(sortedTrends.length - 6) 
+      : sortedTrends;
 
   for (final t in transactions) {
     if (t.type == TransactionType.withdrawal) {
@@ -310,12 +415,35 @@ AnalyticsData _computeAnalytics() {
     expensesByCategory: expenses,
     incomeByCategory: income,
     history: HiveService.analytics.values.toList(),
+    monthlyTrends: recentTrends,
     totalExpenses: expenses.values.fold(0, (a, b) => a + b),
     totalIncome: income.values.fold(0, (a, b) => a + b),
   );
 }
 
 // =================== SETTINGS PROVIDERS ===================
+
+final frequentCategoriesProvider = Provider<List<String>>((ref) {
+  ref.watch(walletProvider); // Recompute when wallet updates
+  
+  final Map<String, int> frequencies = {};
+  for (final t in HiveService.transactions.values) {
+    if (t.type == TransactionType.deposit || t.type == TransactionType.withdrawal) {
+      frequencies[t.category] = (frequencies[t.category] ?? 0) + 1;
+    }
+  }
+  
+  final sortedEntries = frequencies.entries.toList()
+    ..sort((a, b) => b.value.compareTo(a.value));
+    
+  var top = sortedEntries.take(8).map((e) => e.key).toList();
+  
+  // Inject defaults if empty
+  if (top.isEmpty) {
+    top = ['Food', 'Transport', 'Shopping', 'Health', 'Salary', 'Other'];
+  }
+  return top;
+});
 
 final themeProvider = StateNotifierProvider<ThemeNotifier, ThemeMode>((ref) {
   return ThemeNotifier();
@@ -450,5 +578,27 @@ class RolloverService {
     // Mark rollover done
     await prefs.setInt('lastRolloverMonth', now.month);
     await prefs.setInt('lastRolloverYear', now.year);
+  }
+}
+
+// =================== UPDATE SETTINGS ===================
+
+final updateFolderPathProvider = StateNotifierProvider<UpdateFolderNotifier, String>((ref) {
+  return UpdateFolderNotifier();
+});
+
+class UpdateFolderNotifier extends StateNotifier<String> {
+  UpdateFolderNotifier() : super('') {
+    _load();
+  }
+
+  void _load() {
+    final path = HiveService.settings.get('updateFolderPath', defaultValue: '') as String;
+    state = path;
+  }
+
+  Future<void> setPath(String path) async {
+    await HiveService.settings.put('updateFolderPath', path);
+    state = path;
   }
 }

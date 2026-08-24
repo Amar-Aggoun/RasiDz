@@ -1,6 +1,9 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'dart:convert';
+import 'dart:io';
+import 'package:file_picker/file_picker.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:share_plus/share_plus.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
@@ -14,6 +17,8 @@ class AppDrawer extends ConsumerWidget {
     final isDark = ref.watch(themeProvider) == ThemeMode.dark;
     final locale = ref.watch(localeProvider);
     final isArabic = locale.languageCode == 'ar';
+    final updateFolder = ref.watch(updateFolderPathProvider);
+    final backupFolder = ref.watch(backupFolderPathProvider);
 
     return Drawer(
       child: SafeArea(
@@ -72,16 +77,35 @@ class AppDrawer extends ConsumerWidget {
             ),
             const Divider(color: AppTheme.darkBorder),
             _DrawerTile(
-              icon: Icons.upload_file_outlined,
-              title: 'Export Data',
-              subtitle: 'Backup as encrypted JSON',
-              onTap: () => _exportData(context),
+              icon: Icons.folder_special_outlined,
+              title: 'Set Backup Folder',
+              subtitle: backupFolder ?? 'Required for Auto-Backup',
+              onTap: () => _pickBackupFolder(context, ref),
             ),
             _DrawerTile(
-              icon: Icons.download_outlined,
-              title: 'Import Data',
-              subtitle: 'Restore from backup',
-              onTap: () => _importData(context),
+              icon: Icons.backup_outlined,
+              title: 'Backup Now',
+              subtitle: 'Save snapshot manually',
+              onTap: () => _manualBackup(context, ref),
+            ),
+            _DrawerTile(
+              icon: Icons.restore,
+              title: 'Restore Data',
+              subtitle: 'Load from backup JSON',
+              onTap: () => _restoreData(context, ref),
+            ),
+            const Divider(color: AppTheme.darkBorder),
+            _DrawerTile(
+              icon: Icons.folder_open,
+              title: 'Set Update Folder',
+              subtitle: updateFolder.isEmpty ? 'Not set' : updateFolder,
+              onTap: () => _pickUpdateFolder(context, ref),
+            ),
+            _DrawerTile(
+              icon: Icons.system_update,
+              title: 'Check for Updates',
+              subtitle: 'Install local APK',
+              onTap: () => _checkForUpdates(context, ref, updateFolder),
             ),
             const Divider(color: AppTheme.darkBorder),
             _DrawerTile(
@@ -115,22 +139,123 @@ class AppDrawer extends ConsumerWidget {
     );
   }
 
-  Future<void> _exportData(BuildContext context) async {
-    try {
-      final data = HiveService.exportAll();
-      final json = const JsonEncoder.withIndent('  ').convert(data);
-      await Share.share(json, subject: 'RasiDz Backup');
-    } catch (e) {
+  Future<void> _pickBackupFolder(BuildContext context, WidgetRef ref) async {
+    final String? directoryPath = await FilePicker.platform.getDirectoryPath();
+    if (directoryPath != null) {
+      await ref.read(backupFolderPathProvider.notifier).setFolder(directoryPath);
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('Export failed: $e'), backgroundColor: AppTheme.accentCoral),
+        SnackBar(content: Text('Backup folder set to: $directoryPath\nAn initial backup was created automatically.')),
       );
     }
   }
 
-  Future<void> _importData(BuildContext context) async {
-    ScaffoldMessenger.of(context).showSnackBar(
-      const SnackBar(content: Text('Import: paste your backup JSON to restore data.')),
-    );
+  Future<void> _manualBackup(BuildContext context, WidgetRef ref) async {
+    final folder = ref.read(backupFolderPathProvider);
+    if (folder == null || folder.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please set a backup folder first.')),
+      );
+      return;
+    }
+    try {
+      final data = HiveService.exportAll();
+      final file = File('$folder/RasiDz_Backup.json');
+      await file.writeAsString(jsonEncode(data));
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Backup saved successfully to ${file.path}')),
+      );
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Backup failed: $e'), backgroundColor: AppTheme.accentCoral),
+      );
+    }
+  }
+
+  Future<void> _restoreData(BuildContext context, WidgetRef ref) async {
+    try {
+      final result = await FilePicker.platform.pickFiles(
+        type: FileType.custom,
+        allowedExtensions: ['json'],
+      );
+      if (result != null && result.files.single.path != null) {
+        final file = File(result.files.single.path!);
+        final jsonString = await file.readAsString();
+        final data = jsonDecode(jsonString) as Map<String, dynamic>;
+        
+        await HiveService.importAll(data);
+        
+        // Refresh UI state
+        ref.read(walletProvider.notifier).refresh();
+        ref.read(projectsProvider.notifier).refresh();
+        ref.read(debtsProvider.notifier).refresh();
+        
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('Data restored successfully!')),
+        );
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Restore failed: $e'), backgroundColor: AppTheme.accentCoral),
+      );
+    }
+  }
+
+  Future<void> _pickUpdateFolder(BuildContext context, WidgetRef ref) async {
+    final String? directoryPath = await FilePicker.platform.getDirectoryPath();
+    if (directoryPath != null) {
+      ref.read(updateFolderPathProvider.notifier).setPath(directoryPath);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Update folder set to: $directoryPath')),
+      );
+    }
+  }
+
+  Future<void> _checkForUpdates(BuildContext context, WidgetRef ref, String folderPath) async {
+    if (folderPath.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('Please set the update folder first.')),
+      );
+      return;
+    }
+
+    try {
+      final dir = Directory(folderPath);
+      if (!await dir.exists()) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Folder does not exist: $folderPath')),
+        );
+        return;
+      }
+
+      final files = dir.listSync();
+      final apkFiles = files.where((f) => f.path.toLowerCase().endsWith('.apk')).toList();
+
+      if (apkFiles.isEmpty) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('No .apk files found in the update folder.')),
+        );
+        return;
+      }
+
+      // Sort by modified date descending (newest first)
+      apkFiles.sort((a, b) => b.statSync().modified.compareTo(a.statSync().modified));
+      final latestApk = apkFiles.first;
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Found update: ${latestApk.path.split(Platform.pathSeparator).last}')),
+      );
+
+      final result = await OpenFilex.open(latestApk.path);
+      if (result.type != ResultType.done) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('Failed to open APK: ${result.message}')),
+        );
+      }
+    } catch (e) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('Error checking for updates: $e')),
+      );
+    }
   }
 
   void _showFeedback(BuildContext context) {

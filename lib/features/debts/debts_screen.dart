@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../models/debt.dart';
+import '../settings/app_drawer.dart';
 
 class DebtsScreen extends ConsumerWidget {
   const DebtsScreen({super.key});
@@ -17,6 +18,7 @@ class DebtsScreen extends ConsumerWidget {
     final settledDebts = debts.where((d) => d.isSettled).toList();
 
     return Scaffold(
+      drawer: const AppDrawer(),
       appBar: AppBar(
         title: const Text('Debts'),
         leading: Builder(

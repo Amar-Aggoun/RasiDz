@@ -54,7 +54,6 @@ class _HomeShellState extends ConsumerState<HomeShell> with SingleTickerProvider
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: SystemUiOverlayStyle.light,
       child: Scaffold(
-        drawer: const AppDrawer(),
         body: AnimatedSwitcher(
           duration: const Duration(milliseconds: 250),
           transitionBuilder: (child, animation) => FadeTransition(

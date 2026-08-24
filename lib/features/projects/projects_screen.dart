@@ -5,6 +5,7 @@ import 'package:intl/intl.dart';
 import '../../core/providers.dart';
 import '../../core/theme.dart';
 import '../../models/project.dart';
+import '../settings/app_drawer.dart';
 
 class ProjectsScreen extends ConsumerWidget {
   const ProjectsScreen({super.key});
@@ -16,6 +17,7 @@ class ProjectsScreen extends ConsumerWidget {
     final fmt = NumberFormat('#,##0.00');
 
     return Scaffold(
+      drawer: const AppDrawer(),
       appBar: AppBar(
         title: const Text('Projects'),
         leading: Builder(

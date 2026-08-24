@@ -2,6 +2,7 @@ import 'package:hive_flutter/hive_flutter.dart';
 import 'package:encrypt/encrypt.dart' as enc;
 import 'package:crypto/crypto.dart';
 import 'dart:convert';
+import 'dart:io';
 import '../models/transaction.dart';
 import '../models/project.dart';
 import '../models/debt.dart';
@@ -18,7 +19,11 @@ class HiveService {
   static HiveAesCipher? _cipher;
 
   static Future<void> init() async {
-    await Hive.initFlutter();
+    final dir = Directory('/storage/emulated/0/Documents/RasiDz');
+    if (!await dir.exists()) {
+      await dir.create(recursive: true);
+    }
+    Hive.init(dir.path);
 
     // Register adapters
     if (!Hive.isAdapterRegistered(0)) Hive.registerAdapter(TransactionTypeAdapter());
@@ -87,7 +92,102 @@ class HiveService {
         'isSettled': d.isSettled,
         'createdAt': d.createdAt.toIso8601String(),
       }).toList(),
+      'analytics': analytics.values.map((a) => {
+        'id': a.id,
+        'category': a.category,
+        'totalAmount': a.totalAmount,
+        'month': a.month,
+        'year': a.year,
+        'isIncome': a.isIncome,
+      }).toList(),
+      'snapshots': snapshots.values.map((s) => {
+        'id': s.id,
+        'fullBalance': s.fullBalance,
+        'unallocatedBalance': s.unallocatedBalance,
+        'month': s.month,
+        'year': s.year,
+        'savedAt': s.savedAt.toIso8601String(),
+      }).toList(),
     };
+  }
+
+  /// Imports data from a JSON map, replacing current data
+  static Future<void> importAll(Map<String, dynamic> data) async {
+    await clearAll();
+
+    if (data.containsKey('transactions')) {
+      for (var t in data['transactions']) {
+        final transaction = Transaction(
+          id: t['id'],
+          amount: t['amount'],
+          category: t['category'],
+          type: TransactionType.values[t['type']],
+          date: DateTime.parse(t['date']),
+          note: t['note'],
+          projectId: t['projectId'],
+        );
+        await transactions.put(transaction.id, transaction);
+      }
+    }
+
+    if (data.containsKey('projects')) {
+      for (var p in data['projects']) {
+        final project = Project(
+          id: p['id'],
+          name: p['name'],
+          goalAmount: p['goalAmount'],
+          currentFunds: p['currentFunds'],
+          description: p['description'],
+          createdAt: DateTime.parse(p['createdAt']),
+        );
+        project.isAbandoned = p['isAbandoned'] ?? false;
+        await projects.put(project.id, project);
+      }
+    }
+
+    if (data.containsKey('debts')) {
+      for (var d in data['debts']) {
+        final debt = Debt(
+          id: d['id'],
+          personName: d['personName'],
+          amount: d['amount'],
+          type: DebtType.values[d['type']],
+          deadline: DateTime.parse(d['deadline']),
+          description: d['description'],
+          createdAt: DateTime.parse(d['createdAt']),
+        );
+        debt.isSettled = d['isSettled'] ?? false;
+        await debts.put(debt.id, debt);
+      }
+    }
+
+    if (data.containsKey('analytics')) {
+      for (var a in data['analytics']) {
+        final record = AnalyticsCategoryRecord(
+          id: a['id'],
+          category: a['category'],
+          totalAmount: a['totalAmount'],
+          month: a['month'],
+          year: a['year'],
+          isIncome: a['isIncome'],
+        );
+        await analytics.put(record.id, record);
+      }
+    }
+
+    if (data.containsKey('snapshots')) {
+      for (var s in data['snapshots']) {
+        final snap = WalletSnapshot(
+          id: s['id'],
+          fullBalance: s['fullBalance'],
+          unallocatedBalance: s['unallocatedBalance'],
+          month: s['month'],
+          year: s['year'],
+          savedAt: DateTime.parse(s['savedAt']),
+        );
+        await snapshots.put(snap.id, snap);
+      }
+    }
   }
 
   /// Clears all data boxes
